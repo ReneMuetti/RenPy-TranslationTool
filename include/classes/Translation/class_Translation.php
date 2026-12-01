@@ -160,13 +160,15 @@ class Translation
     {
         $query = "SELECT `xliff_translate`.*, " .
                         "`xliff_original`.`source`, " .
-                        "`xliff_general`.`linenumber`, `xliff_general`.`person`, `xliff_general`.`emote`, `xliff_general`.`comment`, `xliff_general`.`ignorable`, `xliff_general`.`org_filename` " .
-                 "FROM `xliff_translate` " .
-                 "LEFT JOIN `xliff_original` ON (`xliff_translate`.`original` = `xliff_original`.`original_id`) " .
-                 "LEFT JOIN `xliff_general` ON (`xliff_translate`.`general` = `xliff_general`.`general_id`) " .
-                 "WHERE `xliff_translate`.`uuid` IN (SELECT `uuid` FROM `xliff_general` WHERE `org_filename` = '" . $filename . "' AND `active` = 1) " .
-                   "AND `xliff_translate`.`language` = " . $language . " " .
+                        "`xliff_general`.`uuid` AS `general_uuid`, `xliff_general`.`general_id`, `xliff_general`.`linenumber`, `xliff_general`.`person`, `xliff_general`.`emote`," .
+                        "`xliff_general`.`ignorable`, `xliff_general`.`org_filename`, `xliff_original`.`original_id` " .
+                 "FROM `xliff_general` " .
+                 "LEFT JOIN `xliff_original` ON (`xliff_general`.`uuid` = `xliff_original`.`uuid`) " .
+                 "LEFT JOIN `xliff_translate` ON (`xliff_general`.`uuid` = `xliff_translate`.`uuid` AND `xliff_translate`.`language` = " . $language . ") " .
+                 "WHERE `xliff_general`.`org_filename` = '" . $filename . "' " .
+                        "AND `xliff_general`.`active` = 1 " .
                  "ORDER BY `xliff_general`.`linenumber` ASC;";
+
         $data = $this -> registry -> db -> queryObjectArray($query);
 
         $blocks = array();
@@ -270,6 +272,10 @@ class Translation
             foreach( $translationIds AS $id ) {
                 $langIsoCode = $this -> languageCodesID[$id];
 
+                if ( !isset($this -> openTranslation[$id]) OR !is_array($this -> openTranslation[$id]) ) {
+                    continue;
+                }
+
                 foreach( $this -> openTranslation[$id] AS $uuid => $data ) {
                     if ( ($uuid != $lastUUID) AND
                          ( is_null($data['translatet']) OR
@@ -302,7 +308,8 @@ class Translation
                                          );
 
                                 // search new string :)
-                                $this -> getNewStringForTranslation($data['uuid'], $translationLangs, $showLangs, $common);
+                                // IMPORTANT: Put “return” before this so the empty loop doesn't continue!
+                                return $this -> getNewStringForTranslation($data['uuid'], $translationLangs, $showLangs, $common);
                             }
 
                             $result['general_id']  = $data['general_id'];
@@ -315,7 +322,7 @@ class Translation
                             $insertSource = false;
 
                             $status[] = $this -> registry -> user_lang['translation']['ajax_translation_open_translation'] . ': ' .
-                                        count($this -> openTranslation[$id]) - 1 .
+                                        (count($this -> openTranslation[$id]) - 1) .
                                         ' (' . $this -> registry -> user_lang['languages'][$langIsoCode] . ')';
 
                             // search translation with same MD5-Hash
@@ -348,7 +355,9 @@ class Translation
                 }
             }
         }
-        else {
+
+        // If no valid string was found (e.g., if the last open string was skipped)
+        if ( !strlen($currentUUID) ) {
             return array(
                        'done'    => true,
                        'message' => $this -> registry -> user_lang['translation']['ajax_translation_finish'],
@@ -794,6 +803,58 @@ class Translation
             $this -> openTranslation = array();
 
             foreach( $destLangs AS $langId ) {
+                $query = "SELECT `xliff_general`.`general_id`, " .
+                                "`xliff_general`.`uuid`, " .
+                                "`xliff_general`.`person`, " .
+                                "`xliff_general`.`emote`, " .
+                                "`xliff_general`.`org_filename`, " .
+                                "`xliff_general`.`linenumber`, " .
+                                "`xliff_general`.`comment`, " .
+                                "`xliff_general`.`ignorable`, " .
+                                "`xliff_original`.`original_id`, " .
+                                "`xliff_original`.`source`, " .
+                                "`xliff_original`.`md5hash`, " .
+                                "`xliff_translate`.`translatet` " .
+                         "FROM `xliff_general` " .
+                         "INNER JOIN `xliff_original` ON (`xliff_general`.`uuid` = `xliff_original`.`uuid`) " .
+                         "LEFT JOIN `xliff_translate` ON (`xliff_general`.`uuid` = `xliff_translate`.`uuid` AND `xliff_translate`.`language` = " . $langId . ") " .
+                         "WHERE `xliff_general`.`active` = 1 " .
+                           "AND `xliff_original`.`source` <> '' " .
+                           "AND (`xliff_translate`.`translate_id` IS NULL OR `xliff_translate`.`translatet` IS NULL OR TRIM(`xliff_translate`.`translatet`) = '') " .
+                           ( ($common == false) ? "AND `xliff_general`.`org_filename` <> 'common.rpy' " : "" ) .
+                         "GROUP BY `xliff_general`.`uuid` " .
+                         "ORDER BY `xliff_general`.`org_filename` ASC, " .
+                                  "`xliff_general`.`linenumber` ASC;";
+                $data = $this -> registry -> db -> queryObjectArray($query);
+
+                if ( is_array($data) AND count($data) ) {
+                    foreach( $data AS $values ) {
+                        $this -> openTranslation[$langId][$values['uuid']] = array(
+                            'general_id'   => $values['general_id'],
+                            'original_id'  => $values['original_id'],
+                            'uuid'         => $values['uuid'],
+                            'source'       => $values['source'],
+                            'original_md5' => $values['md5hash'],
+                            'person'       => $values['person'],
+                            'emote'        => $values['emote'],
+                            'filename'     => $values['org_filename'],
+                            'translatet'   => $values['translatet'],
+                            'comment'      => $values['comment'],
+                            'ignorable'    => $values['ignorable'],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+/*
+    private function _getAllUntranslatedStrings($destLangs, $common)
+    {
+        if ( count($destLangs) ) {
+            $this -> openTranslation = array();
+
+            foreach( $destLangs AS $langId ) {
                 // search all Entries, where is no exists
                 $query = "SELECT `xliff_original`.*, " .
                                 "`xliff_general`.`person`, `xliff_general`.`emote`, `xliff_general`.`org_filename`, `xliff_general`.`linenumber`, `xliff_general`.`comment`, `xliff_general`.`ignorable`, " .
@@ -801,6 +862,7 @@ class Translation
                          "FROM `xliff_original` " .
                              "LEFT JOIN `xliff_general` ON (`xliff_general`.`general_id` = `xliff_original`.`general`) " .
                          "WHERE `xliff_general`.`active` = 1 " .
+                             "AND `xliff_original`.`source` <> '' " .
                              "AND `original_id` NOT IN ( SELECT `original` FROM `xliff_translate` WHERE `language` = " . $langId . " ) " .
                              ( ($common == false) ? "AND `xliff_general`.`org_filename` <> 'common.rpy' " : "" ) .
                          "GROUP by `xliff_original`.`uuid` " .
@@ -810,7 +872,7 @@ class Translation
 
                 if ( is_array($data) AND count($data) ) {
                     foreach( $data AS $key => $values ) {
-                        if ( strlen($values['source']) ) {
+                        if ( strlen($values['source']) AND !strlen($values['translatet']) ) {
                             $this -> openTranslation[$langId][$values['uuid']] = array(
                                                                                      'general_id'   => $values['general'],
                                                                                      'original_id'  => $values['original_id'],
@@ -861,6 +923,7 @@ class Translation
             } // End for all LanguageIds
         } // End if Language Selected
     }
+*/
 
     /**
      * find string in Database by UUID and Language-Code
